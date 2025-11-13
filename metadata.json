@@ -1,0 +1,5 @@
+{
+  "name": "German Podcast Studio",
+  "description": "An AI-powered podcast generator that transforms German text with voice directions into high-quality audio using Gemini.",
+  "requestFramePermissions": []
+}

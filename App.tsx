@@ -9,7 +9,13 @@ import { useHistory } from './hooks/useHistory';
 const App: React.FC = () => {
     const defaultScript = `Spreche mit einer tiefen, beruhigenden Stimme: Willkommen bei unserem Podcast. Heute sprechen wir über die Wunder der künstlichen Intelligenz.
 
-Spreche enthusiastisch: Lassen Sie uns direkt eintauchen!`;
+Setze Sprechrate auf schnell:
+Setze Tonhöhe auf hoch:
+Spreche enthusiastisch: Lassen Sie uns direkt eintauchen!
+
+Setze Sprechrate auf normal:
+Setze Tonhöhe auf normal:
+Jetzt wieder mit normaler Stimme.`;
 
     const {
         state: script,

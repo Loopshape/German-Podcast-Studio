@@ -1,5 +1,6 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { GenerateIcon, StopIcon, DownloadIcon, UndoIcon, RedoIcon } from './Icons';
+import { AutocompleteSuggestions } from './AutocompleteSuggestions';
 
 interface ScriptEditorProps {
     script: string;
@@ -18,13 +19,24 @@ interface ScriptEditorProps {
     canRedo: boolean;
 }
 
+const VOICE_COMMANDS = [
+    'enthusiastisch', 'fröhlich', 'traurig', 'wütend', 'überrascht', 'langsam', 
+    'schnell', 'flüsternd', 'laut', 'monoton', 'mit einer tiefen, beruhigenden Stimme',
+    'mit einem Lächeln in der Stimme', 'feierlich', 'dramatisch',
+];
+
+const ADVANCED_COMMANDS: Record<string, string[]> = {
+    'Setze Tonhöhe auf': ['hoch', 'mittel', 'tief'],
+    'Setze Sprechrate auf': ['langsam', 'normal', 'schnell'],
+    'Setze Lautstärke auf': ['leise', 'normal', 'laut'],
+};
+
+const ALL_COMMAND_PREFIXES = ['Spreche', ...Object.keys(ADVANCED_COMMANDS)];
+
 /**
  * A helper function to highlight voice direction syntax with advanced formatting and error handling.
- * - Highlights valid commands with multiple colors.
- * - Highlights invalid commands (e.g., missing colon) in red.
  */
 const highlightSyntax = (text: string): string => {
-    // Basic HTML escaping to prevent XSS
     const escapeHtml = (unsafe: string) => 
         unsafe
             .replace(/&/g, "&amp;")
@@ -35,22 +47,31 @@ const highlightSyntax = (text: string): string => {
         const escapedLine = escapeHtml(line);
         const trimmedLine = line.trim();
 
-        // Check if the line is a potential voice command
-        if (trimmedLine.startsWith('Spreche ')) {
-            // Check if the command is valid (ends with a colon)
-            if (trimmedLine.endsWith(':')) {
-                // Apply advanced highlighting for valid commands
-                return escapedLine.replace(
-                    /(^\s*)(Spreche)(.*?)(:)/,
-                    `$1<span class="text-purple-400 font-bold">$2</span><span class="text-cyan-400">$3</span><span class="text-purple-400 font-bold">$4</span>`
-                );
-            } else {
-                // Apply error highlighting for invalid commands
-                return `<span class="text-red-400/90 underline decoration-wavy decoration-red-500" title="Invalid command: Missing colon ':' at the end.">${escapedLine}</span>`;
-            }
+        // Check for 'Spreche' command
+        const sprecheMatch = trimmedLine.match(/^(Spreche\s)(.*?)(:)/);
+        if (sprecheMatch) {
+            const [_, prefix, content, colon] = sprecheMatch.map(escapeHtml);
+            return escapedLine.replace(
+                sprecheMatch[0],
+                `<span class="text-purple-400 font-bold">${prefix}</span><span class="text-cyan-400">${content}</span><span class="text-purple-400 font-bold">${colon}</span>`
+            );
+        }
+
+        // Check for advanced commands
+        const advancedMatch = trimmedLine.match(/^(Setze (?:Tonhöhe|Sprechrate|Lautstärke) auf\s)(.*?)(:)/);
+        if (advancedMatch) {
+             const [_, prefix, content, colon] = advancedMatch.map(escapeHtml);
+             return escapedLine.replace(
+                advancedMatch[0],
+                `<span class="text-yellow-400 font-bold">${prefix}</span><span class="text-green-400">${content}</span><span class="text-yellow-400 font-bold">${colon}</span>`
+            );
+        }
+
+        // Handle invalid commands (missing colon)
+        if (ALL_COMMAND_PREFIXES.some(prefix => trimmedLine.startsWith(prefix) && !trimmedLine.endsWith(':'))) {
+             return `<span class="text-red-400/90 underline decoration-wavy decoration-red-500" title="Invalid command: Missing colon ':' at the end.">${escapedLine}</span>`;
         }
         
-        // Return the line as-is if it's not a command
         return escapedLine;
     }).join('\n');
 };
@@ -69,6 +90,11 @@ const EditorWithHighlighting: React.FC<{
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const highlightRef = useRef<HTMLPreElement>(null);
     const lineNumbersRef = useRef<HTMLDivElement>(null);
+    const mirrorRef = useRef<HTMLDivElement>(null);
+
+    const [suggestions, setSuggestions] = useState<string[]>([]);
+    const [activeSuggestion, setActiveSuggestion] = useState(0);
+    const [suggestionPosition, setSuggestionPosition] = useState<{top: number; left: number} | null>(null);
 
     // Syncs the scrolling of the textarea, the highlighter, and the line numbers
     const syncScroll = () => {
@@ -79,11 +105,128 @@ const EditorWithHighlighting: React.FC<{
         }
     };
     
+    const updateSuggestionsVisibility = (target: HTMLTextAreaElement) => {
+        const { value, selectionStart } = target;
+        const currentLineStart = value.lastIndexOf('\n', selectionStart - 1) + 1;
+        const currentLine = value.substring(currentLineStart, selectionStart);
+
+        let commandMatch;
+        let suggestionsSource: string[] = [];
+        let query = '';
+
+        for (const [command, values] of Object.entries(ADVANCED_COMMANDS)) {
+            const regex = new RegExp(`^${command}\\s+(.*)`, 'i');
+            commandMatch = currentLine.match(regex);
+            if (commandMatch) {
+                suggestionsSource = values;
+                query = commandMatch[1];
+                break;
+            }
+        }
+
+        if (!commandMatch) {
+            commandMatch = currentLine.match(/^Spreche\s+(.*)/i);
+            if (commandMatch) {
+                suggestionsSource = VOICE_COMMANDS;
+                query = commandMatch[1];
+            }
+        }
+
+        if (commandMatch) {
+            const filteredSuggestions = suggestionsSource.filter(cmd => 
+                cmd.toLowerCase().includes(query.toLowerCase())
+            );
+
+            if (filteredSuggestions.length > 0) {
+                setSuggestions(filteredSuggestions);
+                setActiveSuggestion(0);
+
+                if (mirrorRef.current) {
+                    const textUpToCursor = value.substring(0, selectionStart);
+                    const safeHtml = textUpToCursor
+                        .replace(/&/g, "&amp;")
+                        .replace(/</g, "&lt;")
+                        .replace(/>/g, "&gt;")
+                        .replace(/\n/g, '<br/>');
+                    
+                    mirrorRef.current.innerHTML = safeHtml + '<span></span>';
+                    const span = mirrorRef.current.querySelector('span');
+                    if (span) {
+                        const lineHeight = 24; // Corresponds to leading-6
+                        setSuggestionPosition({ top: span.offsetTop + lineHeight, left: span.offsetLeft });
+                    }
+                }
+            } else {
+                setSuggestions([]);
+                setSuggestionPosition(null);
+            }
+        } else {
+            setSuggestions([]);
+            setSuggestionPosition(null);
+        }
+    };
+
     const handleScriptChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
         if (status === 'playing') {
             stopPlayback();
         }
         setScript(e.target.value);
+        updateSuggestionsVisibility(e.target);
+    };
+
+    const handleSelectSuggestion = (suggestion: string) => {
+        if (!textareaRef.current) return;
+
+        const { value, selectionStart } = textareaRef.current;
+        const currentLineStart = value.lastIndexOf('\n', selectionStart - 1) + 1;
+
+        const lineContentBeforeCursor = value.substring(currentLineStart, selectionStart);
+        const commandMatch = lineContentBeforeCursor.match(/(Spreche |Setze .*? auf )/i);
+        if (!commandMatch) return;
+
+        const commandStartPos = currentLineStart + (commandMatch.index || 0);
+        const textBefore = value.substring(0, commandStartPos);
+        const textAfter = value.substring(selectionStart);
+        const commandPrefix = commandMatch[0];
+        
+        const newScript = `${textBefore}${commandPrefix}${suggestion}: ${textAfter}`;
+        setScript(newScript);
+        
+        setSuggestions([]);
+        setSuggestionPosition(null);
+
+        setTimeout(() => {
+            if(textareaRef.current) {
+                const newCursorPos = `${textBefore}${commandPrefix}${suggestion}: `.length;
+                textareaRef.current.focus();
+                textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
+            }
+        }, 0);
+    };
+    
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        if (suggestions.length === 0) return;
+
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setActiveSuggestion(prev => (prev + 1) % suggestions.length);
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActiveSuggestion(prev => (prev - 1 + suggestions.length) % suggestions.length);
+        } else if (e.key === 'Enter' || e.key === 'Tab') {
+            e.preventDefault();
+            handleSelectSuggestion(suggestions[activeSuggestion]);
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setSuggestions([]);
+            setSuggestionPosition(null);
+        }
+    };
+
+    const handleKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+            updateSuggestionsVisibility(e.target as HTMLTextAreaElement);
+        }
     };
 
     const lineCount = script.split('\n').length;
@@ -97,11 +240,8 @@ const EditorWithHighlighting: React.FC<{
                     {lineNumbers.map(n => <div key={n}>{n}</div>)}
                 </div>
                 <div className="relative flex-1 h-full">
-                    {/* The visible, styled text */}
                     <pre ref={highlightRef} aria-hidden="true" className="absolute inset-0 p-4 text-gray-200 whitespace-pre-wrap break-words overflow-y-hidden pointer-events-none"
                          dangerouslySetInnerHTML={{ __html: highlightedHtml + '\n' }} />
-
-                    {/* The invisible, functional textarea */}
                     <textarea
                         ref={textareaRef}
                         id="script"
@@ -109,6 +249,9 @@ const EditorWithHighlighting: React.FC<{
                         placeholder="e.g., Spreche fröhlich: Hallo Welt!"
                         value={script}
                         onChange={handleScriptChange}
+                        onKeyDown={handleKeyDown}
+                        onKeyUp={handleKeyUp}
+                        onClick={(e) => updateSuggestionsVisibility(e.target as HTMLTextAreaElement)}
                         disabled={isLoading}
                         onScroll={syncScroll}
                         spellCheck="false"
@@ -116,6 +259,15 @@ const EditorWithHighlighting: React.FC<{
                         autoComplete="off"
                         autoCorrect="off"
                     />
+                     <div ref={mirrorRef} aria-hidden="true" className="absolute inset-0 p-4 whitespace-pre-wrap break-words overflow-y-hidden pointer-events-none invisible"></div>
+                     {suggestions.length > 0 && suggestionPosition && (
+                        <AutocompleteSuggestions
+                            suggestions={suggestions}
+                            activeSuggestion={activeSuggestion}
+                            onSelect={handleSelectSuggestion}
+                            position={suggestionPosition}
+                        />
+                     )}
                 </div>
             </div>
         </div>
